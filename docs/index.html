@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudPulse 60 — Event Reflex Mini-Game</title>
+<meta name="description" content="60-second booth reflex and tactical upgrade mini-game. Catch incoming signal pulses across 3 lanes, dodge glitches, and climb the booth leaderboard.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <div>
+        <h1>CloudPulse 60</h1>
+        <span>60-Second Booth Reflex &amp; Tactical Upgrade Challenge</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="btn-mute" class="btn" type="button" aria-pressed="false">Sound: ON</button>
+      <button id="btn-restart" class="btn btn-primary" type="button">New Round</button>
+    </div>
+  </header>
+
+  <section class="hud" aria-label="Game stats">
+    <div class="hud-card"><span class="hud-label">Score</span><span id="hud-score" class="hud-val cyan">0</span></div>
+    <div class="hud-card"><span class="hud-label">Time</span><span id="hud-time" class="hud-val">60.0s</span></div>
+    <div class="hud-card"><span class="hud-label">Combo</span><span id="hud-combo" class="hud-val gold">0</span></div>
+    <div class="hud-card"><span class="hud-label">Multiplier</span><span id="hud-mult" class="hud-val ok">1.00x</span></div>
+    <div class="hud-card"><span class="hud-label">Shields</span><span id="hud-shields" class="hud-val">4 / 5</span></div>
+  </section>
+
+  <main class="main-grid">
+    <div class="stage-wrap">
+      <canvas id="game-canvas" width="720" height="460" aria-label="CloudPulse 60 game arena"></canvas>
+
+      <div class="lane-bar">
+        <button class="lane-btn" data-lane="0" type="button">LANE 1 <kbd>A / &larr;</kbd></button>
+        <button class="lane-btn" data-lane="1" type="button">LANE 2 <kbd>S / &darr;</kbd></button>
+        <button class="lane-btn" data-lane="2" type="button">LANE 3 <kbd>D / &rarr;</kbd></button>
+      </div>
+
+      <div id="overlay-start" class="overlay">
+        <div class="modal">
+          <h2>Ready for 60 Seconds?</h2>
+          <p>Tap a lane when a signal enters the catch bar. Choose tactical upgrades every 15 seconds and dodge red corrupt glitches.</p>
+          <div class="legend-row">
+            <span class="pill cyan">Cyan Pulse +120</span>
+            <span class="pill gold">Gold Surge +220</span>
+            <span class="pill red">Red Glitch -1 Shield</span>
+          </div>
+          <button id="btn-start" class="btn btn-primary" type="button">Start 60s Round (Space)</button>
+        </div>
+      </div>
+
+      <div id="overlay-upgrade" class="overlay" hidden>
+        <div class="modal">
+          <h2>Tactical Upgrade</h2>
+          <p>Choose one perk (press 1 or 2, or tap):</p>
+          <div id="upgrade-choices" class="upgrade-grid"></div>
+        </div>
+      </div>
+
+      <div id="overlay-gameover" class="overlay" hidden>
+        <div class="modal">
+          <div id="go-rank" class="rank-badge">A</div>
+          <h2 id="go-title">Round Complete</h2>
+          <p id="go-sub">Solid booth run.</p>
+          <div class="summary-stats">
+            <div><small>Score</small><strong id="go-score">0</strong></div>
+            <div><small>Max Combo</small><strong id="go-combo">0</strong></div>
+            <div><small>Accuracy</small><strong id="go-acc">100%</strong></div>
+          </div>
+          <div class="name-row">
+            <input id="player-name" type="text" maxlength="16" placeholder="Your booth tag (e.g. ACE)">
+            <button id="btn-save-score" class="btn" type="button">Save</button>
+          </div>
+          <div class="top-actions" style="justify-content:center">
+            <button id="btn-play-again" class="btn btn-primary" type="button">Play Again (Space)</button>
+            <button id="btn-copy-card" class="btn" type="button">Copy Score</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="side-panel">
+      <h3>Booth Leaderboard</h3>
+      <ol id="leaderboard" class="lb-list"></ol>
+      <h3>Active Upgrades</h3>
+      <ul id="upgrade-list" class="tips"><li>None yet — unlocks every 15s.</li></ul>
+      <h3>Controls</h3>
+      <ul class="tips">
+        <li>Desktop: <strong>A / S / D</strong> or <strong>&larr; / &darr; / &rarr;</strong></li>
+        <li>Touch / Booth screen: tap the 3 lane pads</li>
+        <li>Upgrades: press <strong>1</strong> or <strong>2</strong></li>
+      </ul>
+    </aside>
+  </main>
+</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>
