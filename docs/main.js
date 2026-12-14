@@ -467,7 +467,7 @@ function drawClutchPrompt(engine, x0, w, h) {
   ctx.fillText("CLUTCH CALL", cx, h * 0.3);
   ctx.font = "500 13px Inter, system-ui, sans-serif";
   ctx.fillStyle = COLORS.muted;
-  ctx.fillText("1 vs 3, round on the line. Make the call.", cx, h * 0.3 + 24);
+  ctx.fillText("The round is on the line. Make the call.", cx, h * 0.3 + 24);
 
   const laneW = w / LANES;
   const boxW = Math.min(laneW - 16, 190);

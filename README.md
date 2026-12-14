@@ -1,26 +1,34 @@
-# CloudPulse 60 — Event Reflex & Tactical Mini-Game
+# CloudPulse 60
 
-A fast, zero-install 60-second booth mini-game built for esports event booths and mobile fans. Players catch incoming signal pulses across 3 lanes (`A/S/D`, arrow keys, or direct touch pads), dodge corrupt red glitches, and pick tactical upgrades every 15 seconds to chase an **S-Rank** score on the booth leaderboard.
+A browser reflex game for esports booths. Visitors play a 60-second round solo, or duel a friend on the same screen and keyboard so the queue moves twice as fast. No install, no account.
 
-## Highlights
+**Play:** https://nguyenhuuthang1206-byte.github.io/cloudpulse-60/
 
-- **60-Second Booth Loop:** Instant restart (`Space` or one tap), clear 4-phase difficulty ramp, and local Top-10 booth leaderboard with shareable score cards.
-- **Tactical Upgrades:** Every 15 seconds (45s / 30s / 15s remaining), pick between two perks (*Overclock +0.5x*, *Wide Gate +35%*, *Shield Restore*, *Tempo Stabilizer*).
-- **100% Original Assets & Zero External Audio Files:** Crisp HiDPI HTML5 Canvas rendering and real-time synthesized Web Audio feedback with mute toggle.
-- **Deterministic Core + Automated Tests:** Pure game engine (`docs/engine.js`) separated from Canvas rendering (`docs/main.js`), verified with unit tests and a 200-round stress simulation.
+## How it plays
 
-## Run & Test Locally
+- Hit a lane when a signal reaches the catch line. Cyan pulses score 120, gold surges 220, red glitches cost one shield.
+- **Solo:** three tactical upgrades at 45 s, 30 s and 15 s remaining (Overclock, Wide Gate, Shield Restore, Tempo Stabilizer).
+- **Duel (2 players):** P1 plays `A S D`, P2 plays `J K L`. Both get the same seeded pulse pattern, so the result is pure reflex.
+- **Clutch Call:** twice per round the game stops for up to 3 seconds. Left lane goes all-in (2x score for 8 s, more glitches, +600 if you stay clean). Right lane plays safe (+1 shield, +200). No answer counts as safe.
+- **Booth operator panel:** `Shift + O` sets the round to 45, 60 or 90 seconds and clears the leaderboard.
+- **Idle demo:** after 60 seconds without input the screen plays a demo round; any key returns to the menu.
+- Touch screens use the on-screen lane pads. Scores are kept in the browser on the booth device.
 
-Requires Node.js 22+:
+## Run and test
+
+Node.js 22 or newer:
 
 ```bash
-# Run unit tests + 200-round simulation stress test
 node --test "tests/*.test.mjs"
-
-# Serve docs/ locally (e.g. with Python or any static server)
 python -m http.server 8080 --directory docs
 ```
 
+The game rules live in `docs/engine.js` with no DOM access, so the tests can replay full rounds with a seeded generator: Clutch Call timing and payouts, duel fairness, round-length scaling, a 200-round simulation, and keyboard handling against a simulated page.
+
+## Development
+
+Built and tested in WebStorm; the shared run configuration and project files are in `.idea/`.
+
 ## License
 
-MIT — see `LICENSE`.
+MIT, see `LICENSE`.
