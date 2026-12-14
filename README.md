@@ -27,7 +27,7 @@ The game rules live in `docs/engine.js` with no DOM access, so the tests can rep
 
 ## Development
 
-Built and tested in WebStorm; the shared run configuration and project files are in `.idea/`.
+Set up as a WebStorm project; the IDE project files are in `.idea/`.
 
 ## License
 
