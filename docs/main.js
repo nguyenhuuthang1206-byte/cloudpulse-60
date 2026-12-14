@@ -3,66 +3,87 @@ import {
   CATCH_Y,
   BASE_WINDOW,
   LANES,
+  CLUTCH_DECIDE_SECONDS,
+  autopilotLane,
   mergeLeaderboard,
+  mulberry32,
 } from "./engine.js";
 import { SoundSynth } from "./audio.js";
 
 const STORAGE_KEY = "cloudpulse60_leaderboard_v1";
+const SETTINGS_KEY = "cloudpulse60_operator_v1";
+const ATTRACT_AFTER_MS = 60000;
 
-const canvas = document.getElementById("game-canvas");
+const COLORS = {
+  pulse: "#00aeef",
+  surge: "#f5c542",
+  glitch: "#fe315d",
+  risk: "#ff8a3d",
+  lane: "rgba(33, 52, 84, 0.7)",
+  muted: "rgba(142, 165, 198, 0.8)",
+  ink: "#ecf4ff",
+};
+
+// Duel: P1 on the left half, P2 on the right half. Solo accepts every key set.
+const KEYMAP = {
+  a: [0, 0], s: [0, 1], d: [0, 2],
+  j: [1, 0], k: [1, 1], l: [1, 2],
+  arrowleft: [1, 0], arrowdown: [1, 1], arrowright: [1, 2],
+};
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("game-canvas");
 const ctx = canvas.getContext("2d");
+const hudEl = $("hud");
+const laneBar = $("lane-bar");
+const overlayStart = $("overlay-start");
+const overlayUpgrade = $("overlay-upgrade");
+const overlayGameOver = $("overlay-gameover");
+const upgradeChoicesEl = $("upgrade-choices");
+const upgradeListEl = $("upgrade-list");
+const leaderboardEl = $("leaderboard");
+const demoBadge = $("demo-badge");
+const operatorPanel = $("operator-panel");
+const opDuration = $("op-duration");
+const playerNameInput = $("player-name");
+const nameRow = $("name-row");
+const btnSaveScore = $("btn-save-score");
+const btnCopyCard = $("btn-copy-card");
+const btnMute = $("btn-mute");
 
-const hudScore = document.getElementById("hud-score");
-const hudTime = document.getElementById("hud-time");
-const hudCombo = document.getElementById("hud-combo");
-const hudMult = document.getElementById("hud-mult");
-const hudShields = document.getElementById("hud-shields");
-
-const overlayStart = document.getElementById("overlay-start");
-const overlayUpgrade = document.getElementById("overlay-upgrade");
-const overlayGameOver = document.getElementById("overlay-gameover");
-const upgradeChoicesEl = document.getElementById("upgrade-choices");
-const upgradeListEl = document.getElementById("upgrade-list");
-const leaderboardEl = document.getElementById("leaderboard");
-
-const goRank = document.getElementById("go-rank");
-const goTitle = document.getElementById("go-title");
-const goSub = document.getElementById("go-sub");
-const goScore = document.getElementById("go-score");
-const goCombo = document.getElementById("go-combo");
-const goAcc = document.getElementById("go-acc");
-const playerNameInput = document.getElementById("player-name");
-
-const btnStart = document.getElementById("btn-start");
-const btnRestart = document.getElementById("btn-restart");
-const btnMute = document.getElementById("btn-mute");
-const btnPlayAgain = document.getElementById("btn-play-again");
-const btnSaveScore = document.getElementById("btn-save-score");
-const btnCopyCard = document.getElementById("btn-copy-card");
-const laneButtons = [...document.querySelectorAll(".lane-btn")];
-
-const engine = new CloudPulseEngine();
 const sound = new SoundSynth();
+const settings = loadSettings();
 
+let mode = "solo"; // solo | duel
+let players = [];  // [{ engine, label }]
+let attract = null; // { engine, rng } while the booth is idle
 let particles = [];
 let popups = [];
-let lastSummary = null;
+let lastResult = null;
 let scoreSaved = false;
+let lastInputAt = performance.now();
 
-function loadLeaderboard() {
+function loadJson(key, fallback) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
   } catch {
-    return [];
+    return fallback;
   }
 }
 
-function saveLeaderboard(rows) {
+function saveJson(key, value) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(rows));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {}
 }
+
+function loadSettings() {
+  const s = loadJson(SETTINGS_KEY, {});
+  return { duration: [45, 60, 90].includes(s.duration) ? s.duration : 60 };
+}
+
+const loadLeaderboard = () => loadJson(STORAGE_KEY, []);
 
 function renderLeaderboard() {
   const rows = loadLeaderboard();
@@ -88,56 +109,131 @@ function renderLeaderboard() {
 
 function renderUpgradeList() {
   upgradeListEl.innerHTML = "";
-  if (!engine.activeUpgrades.length) {
-    const li = document.createElement("li");
-    li.textContent = "None yet — unlocks every 15s.";
-    upgradeListEl.appendChild(li);
-    return;
-  }
-  for (const name of engine.activeUpgrades) {
+  const engine = players[0]?.engine;
+  const names = mode === "solo" && engine ? engine.activeUpgrades : [];
+  const items = names.length ? names : [mode === "duel" ? "Off in Duel — pure head-to-head." : "None yet — every 15 s."];
+  for (const name of items) {
     const li = document.createElement("li");
     li.textContent = name;
     upgradeListEl.appendChild(li);
   }
 }
 
-function spawnBurst(lane, yNorm, color, label) {
-  const w = canvas.clientWidth || 720;
-  const h = canvas.clientHeight || 460;
-  const x = ((lane + 0.5) / LANES) * w;
-  const y = yNorm * h;
-  for (let i = 0; i < 14; i++) {
-    const angle = (Math.PI * 2 * i) / 14 + Math.random() * 0.3;
-    const spd = 70 + Math.random() * 140;
-    particles.push({
-      x,
-      y,
-      vx: Math.cos(angle) * spd,
-      vy: Math.sin(angle) * spd,
-      life: 0.42,
-      maxLife: 0.42,
-      color,
-      size: 2.5 + Math.random() * 2.5,
-    });
-  }
-  if (label) {
-    popups.push({ x, y: y - 14, text: label, color, life: 0.65, maxLife: 0.65 });
+// ---------- HUD and lane pads (rebuilt per mode) ----------
+
+function buildHud() {
+  hudEl.innerHTML = "";
+  const card = (label, id, cls = "") => {
+    const d = document.createElement("div");
+    d.className = "hud-card";
+    d.innerHTML = `<span class="hud-label">${label}</span><span id="${id}" class="hud-val ${cls}">0</span>`;
+    hudEl.appendChild(d);
+  };
+  if (mode === "solo") {
+    card("Score", "hud-score-0", "cyan");
+    card("Time", "hud-time");
+    card("Combo", "hud-combo-0", "gold");
+    card("Multiplier", "hud-mult-0", "ok");
+    card("Shields", "hud-shields-0");
+  } else {
+    card("P1 score", "hud-score-0", "cyan");
+    card("P1 shields", "hud-shields-0");
+    card("Time", "hud-time");
+    card("P2 shields", "hud-shields-1");
+    card("P2 score", "hud-score-1", "cyan");
   }
 }
 
-function startRound() {
+function buildLaneBar() {
+  laneBar.innerHTML = "";
+  laneBar.className = `lane-bar ${mode}`;
+  const keys = mode === "solo" ? [["A", "J"], ["S", "K"], ["D", "L"]] : null;
+  players.forEach((_, p) => {
+    for (let lane = 0; lane < LANES; lane++) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "lane-btn";
+      const label = mode === "solo"
+        ? `Lane ${lane + 1} <kbd>${keys[lane][0]} / ${keys[lane][1]}</kbd>`
+        : `P${p + 1} · ${lane + 1} <kbd>${p === 0 ? "ASD"[lane] : "JKL"[lane]}</kbd>`;
+      btn.innerHTML = label;
+      btn.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        press(p, lane);
+      });
+      laneBar.appendChild(btn);
+    }
+  });
+}
+
+function setText(id, value) {
+  const el = $(id);
+  if (el) el.textContent = value;
+}
+
+function syncHud() {
+  if (!players.length) return;
+  const t = Math.max(...players.map((pl) => pl.engine.timeLeft));
+  setText("hud-time", `${t.toFixed(1)}s`);
+  players.forEach(({ engine }, p) => {
+    setText(`hud-score-${p}`, Math.round(engine.score).toLocaleString());
+    setText(`hud-shields-${p}`, `${engine.shields} / ${engine.maxShields}`);
+    setText(`hud-combo-${p}`, String(engine.combo));
+    setText(`hud-mult-${p}`, `${engine.getMultiplier().toFixed(2)}x`);
+  });
+}
+
+// ---------- Round flow ----------
+
+function startRound(nextMode) {
+  stopAttract();
+  mode = nextMode;
+  const seed = (Date.now() ^ (Math.random() * 1e9)) >>> 0;
+  const count = mode === "duel" ? 2 : 1;
+  players = Array.from({ length: count }, (_, p) => ({
+    label: mode === "duel" ? `P${p + 1}` : "You",
+    engine: new CloudPulseEngine(mulberry32(seed), {
+      duration: settings.duration,
+      upgrades: mode === "solo",
+    }),
+  }));
+  players.forEach((pl) => pl.engine.start());
   particles = [];
   popups = [];
-  lastSummary = null;
+  lastResult = null;
   scoreSaved = false;
   btnSaveScore.disabled = false;
   btnSaveScore.textContent = "Save";
   overlayStart.hidden = true;
   overlayUpgrade.hidden = true;
   overlayGameOver.hidden = true;
-  engine.start();
   sound.ensure();
+  buildHud();
+  buildLaneBar();
   renderUpgradeList();
+  syncHud();
+  canvas.focus({ preventScroll: true });
+}
+
+function roundActive() {
+  return players.length > 0 && players.some((pl) => pl.engine.state !== "gameover" && pl.engine.state !== "idle");
+}
+
+function press(p, lane) {
+  lastInputAt = performance.now();
+  if (attract) {
+    stopAttract();
+    return;
+  }
+  const pl = players[p];
+  if (!pl) return;
+  const btn = laneBar.children[p * LANES + lane];
+  if (btn) {
+    btn.classList.add("pressed");
+    setTimeout(() => btn.classList.remove("pressed"), 110);
+  }
+  pl.engine.triggerLane(lane);
+  processEvents();
   syncHud();
 }
 
@@ -155,68 +251,118 @@ function showUpgradeOverlay(choices) {
 }
 
 function selectUpgrade(idx) {
-  if (engine.chooseUpgrade(idx)) {
+  const engine = players[0]?.engine;
+  if (engine && engine.chooseUpgrade(idx)) {
     sound.playUpgrade();
     overlayUpgrade.hidden = true;
     renderUpgradeList();
     syncHud();
+    canvas.focus({ preventScroll: true });
   }
 }
 
-function showGameOver(summary, reason) {
-  lastSummary = summary;
-  goRank.textContent = summary.rank;
-  goTitle.textContent = summary.rankTitle;
-  goSub.textContent = reason === "shields_depleted"
-    ? "Integrity shields depleted. Watch out for red corrupt glitches!"
-    : "60 seconds complete. Save your score to the booth leaderboard!";
-  goScore.textContent = summary.score.toLocaleString();
-  goCombo.textContent = String(summary.maxCombo);
-  goAcc.textContent = `${summary.accuracyPct}%`;
+function finishRound() {
+  const summaries = players.map((pl) => pl.engine.getSummary());
+  lastResult = { mode, summaries };
+  const top = summaries[0];
+  if (mode === "solo") {
+    $("go-rank").textContent = top.rank;
+    $("go-title").textContent = top.rankTitle;
+    $("go-sub").textContent = top.clutchWins
+      ? `Clutch Calls won: ${top.clutchWins}. Save your tag to the booth board.`
+      : "Round complete. Save your tag to the booth board.";
+    nameRow.hidden = false;
+  } else {
+    const [a, b] = summaries;
+    const winner = a.score === b.score ? null : (a.score > b.score ? "P1" : "P2");
+    $("go-rank").textContent = winner || "=";
+    $("go-title").textContent = winner ? `${winner} takes the duel` : "Dead heat";
+    $("go-sub").textContent = `P1 ${a.score.toLocaleString()} · P2 ${b.score.toLocaleString()} — same pulse pattern, pure reflex.`;
+    nameRow.hidden = false;
+  }
+  $("go-score").textContent = Math.max(...summaries.map((s) => s.score)).toLocaleString();
+  $("go-combo").textContent = String(Math.max(...summaries.map((s) => s.maxCombo)));
+  $("go-acc").textContent = `${Math.max(...summaries.map((s) => s.accuracyPct))}%`;
   overlayUpgrade.hidden = true;
   overlayGameOver.hidden = false;
   sound.playGameOver();
+  lastInputAt = performance.now();
 }
 
-function handleLanePress(lane) {
-  const btn = laneButtons[lane];
-  if (btn) {
-    btn.classList.add("pressed");
-    setTimeout(() => btn.classList.remove("pressed"), 110);
+function laneCenter(p, lane, w) {
+  const half = w / players.length;
+  return p * half + ((lane + 0.5) / LANES) * half;
+}
+
+function spawnBurst(p, lane, yNorm, color, label) {
+  const w = canvas.clientWidth || 720;
+  const h = canvas.clientHeight || 460;
+  const x = laneCenter(p, lane, w);
+  const y = yNorm * h;
+  for (let i = 0; i < 12; i++) {
+    const angle = (Math.PI * 2 * i) / 12 + Math.random() * 0.3;
+    const spd = 70 + Math.random() * 130;
+    particles.push({ x, y, vx: Math.cos(angle) * spd, vy: Math.sin(angle) * spd, life: 0.4, maxLife: 0.4, color, size: 2.5 + Math.random() * 2 });
   }
-  if (engine.state !== "playing") return;
-  engine.triggerLane(lane);
-  processEvents();
-  syncHud();
+  if (label) popups.push({ x, y: y - 14, text: label, color, life: 0.65, maxLife: 0.65 });
 }
 
 function processEvents() {
-  for (const ev of engine.drainEvents()) {
-    if (ev.type === "hit") {
-      sound.playHit(ev.combo, ev.perfect);
-      const color = ev.kind === "surge" ? "#f5c542" : "#00aeef";
-      const label = ev.perfect ? `PERFECT +${ev.gained}` : `+${ev.gained}`;
-      spawnBurst(ev.lane, ev.y, color, label);
-    } else if (ev.type === "glitch") {
-      sound.playGlitch();
-      spawnBurst(ev.lane, ev.y, "#fe315d", "GLITCH -1 SHIELD");
-    } else if (ev.type === "whiff") {
-      sound.playWhiff();
-    } else if (ev.type === "upgrade_prompt") {
-      showUpgradeOverlay(ev.choices);
-    } else if (ev.type === "gameover") {
-      showGameOver(ev.summary, ev.reason);
+  players.forEach(({ engine }, p) => {
+    for (const ev of engine.drainEvents()) {
+      if (ev.type === "hit") {
+        if (!attract) sound.playHit(ev.combo, ev.perfect);
+        const color = ev.kind === "surge" ? COLORS.surge : COLORS.pulse;
+        spawnBurst(p, ev.lane, ev.y, color, ev.perfect ? `PERFECT +${ev.gained}` : `+${ev.gained}`);
+      } else if (ev.type === "glitch") {
+        if (!attract) sound.playGlitch();
+        spawnBurst(p, ev.lane, ev.y, COLORS.glitch, "GLITCH -1 SHIELD");
+      } else if (ev.type === "whiff") {
+        if (!attract) sound.playWhiff();
+      } else if (ev.type === "upgrade_prompt") {
+        if (!attract) showUpgradeOverlay(ev.choices);
+      } else if (ev.type === "clutch_prompt") {
+        if (!attract) sound.playUpgrade();
+      } else if (ev.type === "clutch_resolved") {
+        spawnBurst(p, ev.choice === "risk" ? 0 : LANES - 1, CATCH_Y, ev.choice === "risk" ? COLORS.risk : COLORS.pulse,
+          ev.choice === "risk" ? "ALL-IN: 2x RISK" : "SAFE: +1 SHIELD");
+      } else if (ev.type === "clutch_end" && ev.clean) {
+        spawnBurst(p, 1, 0.5, COLORS.surge, `CLUTCH! +${ev.bonus}`);
+      }
     }
-  }
+  });
 }
 
-function syncHud() {
-  hudScore.textContent = Math.round(engine.score).toLocaleString();
-  hudTime.textContent = `${engine.timeLeft.toFixed(1)}s`;
-  hudCombo.textContent = String(engine.combo);
-  hudMult.textContent = `${engine.getMultiplier().toFixed(2)}x`;
-  hudShields.textContent = `${engine.shields} / ${engine.maxShields}`;
+// ---------- Booth attract mode ----------
+
+function startAttract() {
+  if (attract || roundActive()) return;
+  mode = "solo";
+  const rng = mulberry32(Date.now() >>> 0);
+  const engine = new CloudPulseEngine(rng, { duration: settings.duration, upgrades: false });
+  engine.start();
+  attract = { engine, rng };
+  players = [{ label: "Demo", engine }];
+  buildHud();
+  buildLaneBar();
+  overlayGameOver.hidden = true;
+  overlayStart.hidden = false;
+  overlayStart.classList.add("demo");
+  demoBadge.hidden = false;
 }
+
+function stopAttract() {
+  if (!attract) return;
+  attract = null;
+  players = [];
+  particles = [];
+  popups = [];
+  overlayStart.classList.remove("demo");
+  demoBadge.hidden = true;
+  lastInputAt = performance.now();
+}
+
+// ---------- Rendering ----------
 
 function resizeCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -229,68 +375,65 @@ function resizeCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-function drawFrame(dt) {
-  resizeCanvas();
-  const w = canvas.clientWidth || 720;
-  const h = canvas.clientHeight || 460;
+function drawArena(engine, p, x0, w, h) {
   const laneW = w / LANES;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, 0, w, h);
+  ctx.clip();
 
-  ctx.clearRect(0, 0, w, h);
-
-  // Subtle vertical lanes & flash feedback
+  if (engine.isRiskActive()) {
+    ctx.fillStyle = "rgba(255, 138, 61, 0.07)";
+    ctx.fillRect(x0, 0, w, h);
+  }
   for (let i = 0; i < LANES; i++) {
-    const x0 = i * laneW;
+    const lx = x0 + i * laneW;
     if (engine.laneFlash[i] > 0) {
       ctx.fillStyle = `rgba(0, 174, 239, ${engine.laneFlash[i] * 0.18})`;
-      ctx.fillRect(x0, 0, laneW, h);
+      ctx.fillRect(lx, 0, laneW, h);
     }
     if (i > 0) {
-      ctx.strokeStyle = "rgba(33, 52, 84, 0.7)";
+      ctx.strokeStyle = COLORS.lane;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(x0, 0);
-      ctx.lineTo(x0, h);
+      ctx.moveTo(lx, 0);
+      ctx.lineTo(lx, h);
       ctx.stroke();
     }
   }
 
-  // Catch zone band
   const winPx = BASE_WINDOW * engine.windowScale * h;
   const catchY = CATCH_Y * h;
   ctx.fillStyle = "rgba(0, 174, 239, 0.11)";
-  ctx.fillRect(0, catchY - winPx, w, winPx * 2);
-  ctx.strokeStyle = "#00aeef";
+  ctx.fillRect(x0, catchY - winPx, w, winPx * 2);
+  ctx.strokeStyle = engine.isRiskActive() ? COLORS.risk : COLORS.pulse;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(0, catchY);
-  ctx.lineTo(w, catchY);
+  ctx.moveTo(x0, catchY);
+  ctx.lineTo(x0 + w, catchY);
   ctx.stroke();
 
-  // Phase badge in top-right corner of arena
-  ctx.fillStyle = "rgba(142, 165, 198, 0.75)";
+  ctx.fillStyle = COLORS.muted;
   ctx.font = "600 12px Inter, system-ui, sans-serif";
+  ctx.textAlign = "left";
+  if (players.length > 1) ctx.fillText(players[p].label, x0 + 12, 22);
   ctx.textAlign = "right";
-  ctx.fillText(`PHASE ${engine.getPhase()} / 4`, w - 12, 22);
+  const tag = engine.isRiskActive() ? `ALL-IN ${engine.riskTimer.toFixed(1)}s` : `PHASE ${engine.getPhase()} / 4`;
+  ctx.fillStyle = engine.isRiskActive() ? COLORS.risk : COLORS.muted;
+  ctx.fillText(tag, x0 + w - 12, 22);
 
-  // Draw incoming pulses
   for (const e of engine.entities) {
-    const cx = (e.lane + 0.5) * laneW;
+    const cx = x0 + (e.lane + 0.5) * laneW;
     const cy = e.y * h;
     const r = e.kind === "surge" ? 20 : (e.kind === "glitch" ? 18 : 17);
-
     ctx.save();
     if (e.kind === "glitch") {
-      ctx.fillStyle = "#fe315d";
-      ctx.shadowColor = "#fe315d";
-      ctx.shadowBlur = 14;
+      ctx.fillStyle = COLORS.glitch;
       ctx.translate(cx, cy);
       ctx.rotate(Math.PI / 4);
       ctx.fillRect(-r * 0.75, -r * 0.75, r * 1.5, r * 1.5);
     } else {
-      const color = e.kind === "surge" ? "#f5c542" : "#00aeef";
-      ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 16;
+      ctx.fillStyle = e.kind === "surge" ? COLORS.surge : COLORS.pulse;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -302,31 +445,90 @@ function drawFrame(dt) {
     ctx.restore();
   }
 
-  // Particles
-  particles = particles.filter((p) => p.life > 0);
-  for (const p of particles) {
-    p.life -= dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    const alpha = Math.max(0, p.life / p.maxLife);
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = p.color;
+  if (engine.state === "clutch") drawClutchPrompt(engine, x0, w, h);
+  if (engine.state === "gameover" && players.length > 1) {
+    ctx.fillStyle = "rgba(6, 10, 18, 0.72)";
+    ctx.fillRect(x0, 0, w, h);
+    ctx.fillStyle = COLORS.ink;
+    ctx.textAlign = "center";
+    ctx.font = "700 18px Inter, system-ui, sans-serif";
+    ctx.fillText(`${players[p].label} done · ${Math.round(engine.score).toLocaleString()}`, x0 + w / 2, h / 2);
+  }
+  ctx.restore();
+}
+
+function drawClutchPrompt(engine, x0, w, h) {
+  ctx.fillStyle = "rgba(6, 10, 18, 0.78)";
+  ctx.fillRect(x0, 0, w, h);
+  const cx = x0 + w / 2;
+  ctx.textAlign = "center";
+  ctx.fillStyle = COLORS.ink;
+  ctx.font = `700 ${w < 420 ? 18 : 24}px Inter, system-ui, sans-serif`;
+  ctx.fillText("CLUTCH CALL", cx, h * 0.3);
+  ctx.font = "500 13px Inter, system-ui, sans-serif";
+  ctx.fillStyle = COLORS.muted;
+  ctx.fillText("1 vs 3, round on the line. Make the call.", cx, h * 0.3 + 24);
+
+  const laneW = w / LANES;
+  const boxW = Math.min(laneW - 16, 190);
+  const opts = [
+    { lane: 0, title: "ALL-IN", lines: ["2x for 8 s, more glitches", "Clean = +600"], color: COLORS.risk },
+    { lane: LANES - 1, title: "PLAY SAFE", lines: ["+1 shield", "+200 now"], color: COLORS.pulse },
+  ];
+  for (const o of opts) {
+    const bx = x0 + (o.lane + 0.5) * laneW - boxW / 2;
+    const by = h * 0.46;
+    ctx.strokeStyle = o.color;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, boxW, 78);
+    ctx.fillStyle = o.color;
+    ctx.font = "700 15px Inter, system-ui, sans-serif";
+    ctx.fillText(o.title, bx + boxW / 2, by + 24);
+    ctx.fillStyle = COLORS.ink;
+    ctx.font = "500 12px Inter, system-ui, sans-serif";
+    o.lines.forEach((line, i) => ctx.fillText(line, bx + boxW / 2, by + 46 + i * 16));
+  }
+  const frac = Math.max(0, engine.clutchTimer / CLUTCH_DECIDE_SECONDS);
+  ctx.fillStyle = COLORS.pulse;
+  ctx.fillRect(x0 + w * 0.2, h * 0.46 + 96, w * 0.6 * frac, 4);
+  ctx.fillStyle = COLORS.muted;
+  ctx.font = "500 11px Inter, system-ui, sans-serif";
+  ctx.fillText("Left lane = All-in · Right lane = Safe · no call = Safe", cx, h * 0.46 + 118);
+}
+
+function drawFrame(dt) {
+  resizeCanvas();
+  const w = canvas.clientWidth || 720;
+  const h = canvas.clientHeight || 460;
+  ctx.clearRect(0, 0, w, h);
+  if (!players.length) return;
+  const half = w / players.length;
+  players.forEach(({ engine }, p) => drawArena(engine, p, p * half, half, h));
+  if (players.length > 1) {
+    ctx.fillStyle = "#213454";
+    ctx.fillRect(half - 1, 0, 2, h);
+  }
+
+  particles = particles.filter((pt) => pt.life > 0);
+  for (const pt of particles) {
+    pt.life -= dt;
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+    ctx.fillStyle = pt.color;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.globalAlpha = 1;
-
-  // Floating score popups
-  popups = popups.filter((p) => p.life > 0);
+  popups = popups.filter((pt) => pt.life > 0);
   ctx.textAlign = "center";
-  ctx.font = "800 13px Inter, system-ui, sans-serif";
-  for (const p of popups) {
-    p.life -= dt;
-    p.y -= 36 * dt;
-    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-    ctx.fillStyle = p.color;
-    ctx.fillText(p.text, p.x, p.y);
+  ctx.font = "700 13px Inter, system-ui, sans-serif";
+  for (const pt of popups) {
+    pt.life -= dt;
+    pt.y -= 36 * dt;
+    ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+    ctx.fillStyle = pt.color;
+    ctx.fillText(pt.text, pt.x, pt.y);
   }
   ctx.globalAlpha = 1;
 }
@@ -335,34 +537,84 @@ let lastTs = performance.now();
 function loop(now) {
   const dt = Math.min((now - lastTs) / 1000, 0.05);
   lastTs = now;
-  engine.update(dt);
+
+  if (attract) {
+    const lane = autopilotLane(attract.engine, attract.rng);
+    if (lane >= 0) attract.engine.triggerLane(lane);
+    if (attract.engine.state === "gameover") attract.engine.start();
+  }
+
+  const wasActive = roundActive() && !attract;
+  players.forEach((pl) => pl.engine.update(dt));
   processEvents();
   syncHud();
+  if (wasActive && !roundActive()) finishRound();
+
+  if (!attract && !roundActive() && operatorPanel.hidden && overlayGameOver.hidden
+      && now - lastInputAt >= ATTRACT_AFTER_MS) startAttract();
   drawFrame(dt);
   requestAnimationFrame(loop);
 }
 
-// Event bindings
-btnStart.addEventListener("click", startRound);
-btnRestart.addEventListener("click", startRound);
-btnPlayAgain.addEventListener("click", startRound);
+// ---------- Operator panel (Shift + O): round length, reset board ----------
+
+function toggleOperator(force) {
+  const focusInPanel = operatorPanel.contains(document.activeElement);
+  operatorPanel.hidden = force === undefined ? !operatorPanel.hidden : !force;
+  opDuration.value = String(settings.duration);
+  lastInputAt = performance.now();
+  if (operatorPanel.hidden && focusInPanel) {
+    canvas.focus({ preventScroll: true });
+  }
+}
+
+opDuration.addEventListener("change", () => {
+  settings.duration = Number(opDuration.value);
+  saveJson(SETTINGS_KEY, settings);
+});
+
+$("op-reset").addEventListener("click", () => {
+  if (!confirm("Clear the booth leaderboard on this device?")) return;
+  saveJson(STORAGE_KEY, []);
+  renderLeaderboard();
+});
+$("op-close").addEventListener("click", () => toggleOperator(false));
+
+// ---------- Bindings ----------
+
+$("btn-solo").addEventListener("click", () => startRound("solo"));
+$("btn-duel").addEventListener("click", () => startRound("duel"));
+$("btn-restart").addEventListener("click", () => startRound(mode));
+$("btn-play-again").addEventListener("click", () => startRound(lastResult?.mode || "solo"));
+$("btn-back-to-menu").addEventListener("click", () => {
+  players = [];
+  lastResult = null;
+  hudEl.innerHTML = "";
+  laneBar.innerHTML = "";
+  renderUpgradeList();
+  overlayGameOver.hidden = true;
+  overlayStart.hidden = false;
+  lastInputAt = performance.now();
+  canvas.focus({ preventScroll: true });
+});
 
 btnMute.addEventListener("click", () => {
   sound.muted = !sound.muted;
-  btnMute.textContent = sound.muted ? "Sound: OFF" : "Sound: ON";
+  btnMute.textContent = sound.muted ? "Sound: off" : "Sound: on";
   btnMute.setAttribute("aria-pressed", String(sound.muted));
+  if (roundActive() && !attract && overlayUpgrade.hidden) canvas.focus({ preventScroll: true });
 });
 
 btnSaveScore.addEventListener("click", () => {
-  if (!lastSummary || scoreSaved) return;
+  if (!lastResult || scoreSaved) return;
+  const best = lastResult.summaries.reduce((a, b) => (b.score > a.score ? b : a));
   const tag = (playerNameInput.value || "PLAYER").trim().slice(0, 16) || "PLAYER";
-  const next = mergeLeaderboard(loadLeaderboard(), {
+  saveJson(STORAGE_KEY, mergeLeaderboard(loadLeaderboard(), {
     name: tag,
-    score: lastSummary.score,
-    rank: lastSummary.rank,
-    accuracyPct: lastSummary.accuracyPct,
-  });
-  saveLeaderboard(next);
+    score: best.score,
+    rank: best.rank,
+    accuracyPct: best.accuracyPct,
+  }));
   renderLeaderboard();
   scoreSaved = true;
   btnSaveScore.disabled = true;
@@ -370,44 +622,60 @@ btnSaveScore.addEventListener("click", () => {
 });
 
 btnCopyCard.addEventListener("click", async () => {
-  if (!lastSummary) return;
-  const text = `CloudPulse 60 — Rank ${lastSummary.rank} (${lastSummary.rankTitle}) | Score: ${lastSummary.score} | Max Combo: ${lastSummary.maxCombo} | Accuracy: ${lastSummary.accuracyPct}%`;
+  if (!lastResult) return;
+  const s = lastResult.summaries;
+  const text = lastResult.mode === "duel"
+    ? `CloudPulse 60 duel — P1 ${s[0].score} vs P2 ${s[1].score}`
+    : `CloudPulse 60 — Rank ${s[0].rank} (${s[0].rankTitle}) | Score ${s[0].score} | Max combo ${s[0].maxCombo} | Accuracy ${s[0].accuracyPct}%`;
   try {
     await navigator.clipboard.writeText(text);
-    btnCopyCard.textContent = "Copied!";
-    setTimeout(() => { btnCopyCard.textContent = "Copy Score"; }, 1400);
+    btnCopyCard.textContent = "Copied";
+    setTimeout(() => { btnCopyCard.textContent = "Copy score"; }, 1400);
   } catch {}
 });
 
-laneButtons.forEach((btn) => {
-  const lane = Number(btn.dataset.lane);
-  btn.addEventListener("pointerdown", (ev) => {
-    ev.preventDefault();
-    handleLanePress(lane);
-  });
-});
-
 window.addEventListener("keydown", (ev) => {
-  if (ev.target && ev.target.tagName === "INPUT") return;
+  if (ev.defaultPrevented || ev.isComposing) return;
+  lastInputAt = performance.now();
+  if (ev.key === "Escape" && !operatorPanel.hidden) {
+    ev.preventDefault();
+    toggleOperator(false);
+    return;
+  }
+  if (ev.target?.closest?.("input, select, textarea, button, a[href], [contenteditable]")) return;
   const k = ev.key.toLowerCase();
-  if (engine.state === "idle" || engine.state === "gameover") {
-    if (k === " " || k === "enter") {
+  if (ev.shiftKey && k === "o") {
+    toggleOperator();
+    return;
+  }
+  if (!operatorPanel.hidden) return;
+  if (attract) {
+    stopAttract();
+    return;
+  }
+  if (!roundActive()) {
+    if (k === " " || k === "enter" || k === "1") {
       ev.preventDefault();
-      startRound();
+      startRound(k === " " && lastResult ? lastResult.mode : "solo");
+    } else if (k === "2") {
+      startRound("duel");
     }
     return;
   }
-  if (engine.state === "upgrade") {
+  const solo = players[0].engine;
+  if (mode === "solo" && solo.state === "upgrade") {
     if (k === "1") selectUpgrade(0);
     else if (k === "2") selectUpgrade(1);
     return;
   }
-  if (k === "a" || k === "arrowleft") handleLanePress(0);
-  else if (k === "s" || k === "arrowdown") handleLanePress(1);
-  else if (k === "d" || k === "arrowright") handleLanePress(2);
+  const hit = KEYMAP[k];
+  if (!hit) return;
+  ev.preventDefault();
+  press(mode === "solo" ? 0 : hit[0], hit[1]);
 });
+
+window.addEventListener("pointerdown", () => { lastInputAt = performance.now(); if (attract) stopAttract(); }, true);
 
 renderLeaderboard();
 renderUpgradeList();
-syncHud();
 requestAnimationFrame(loop);

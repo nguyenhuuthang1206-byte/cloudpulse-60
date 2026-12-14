@@ -5,6 +5,24 @@ export const LANES = 3;
 export const CATCH_Y = 0.84;
 export const BASE_WINDOW = 0.095;
 export const UPGRADE_MARKS = [45, 30, 15];
+// Clutch Calls fire at these elapsed-time fractions of the round (between upgrade checkpoints).
+export const CLUTCH_FRACTIONS = [0.37, 0.66];
+export const CLUTCH_DECIDE_SECONDS = 3.0;
+export const CLUTCH_RISK_SECONDS = 8.0;
+export const CLUTCH_RISK_BONUS = 600;
+export const CLUTCH_SAFE_BONUS = 200;
+
+// Seeded PRNG so two players in Duel mode face the exact same pulse pattern.
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export const UPGRADE_POOL = [
   { id: "overclock", name: "Overclock +0.5x", desc: "Permanent +0.5x score multiplier for the rest of the round." },
@@ -21,14 +39,17 @@ export function computeRank(score, accuracyPct) {
 }
 
 export class CloudPulseEngine {
-  constructor(rng = Math.random) {
+  constructor(rng = Math.random, options = {}) {
     this.rng = rng;
+    this.duration = Number(options.duration) > 0 ? Number(options.duration) : GAME_DURATION;
+    this.upgradesEnabled = options.upgrades !== false;
+    this.clutchEnabled = options.clutch !== false;
     this.reset();
   }
 
   reset() {
     this.state = "idle"; // idle | playing | upgrade | gameover
-    this.timeLeft = GAME_DURATION;
+    this.timeLeft = this.duration;
     this.elapsed = 0;
     this.score = 0;
     this.combo = 0;
@@ -50,6 +71,11 @@ export class CloudPulseEngine {
     this.pendingChoices = [];
     this.activeUpgrades = [];
     this.laneFlash = [0, 0, 0];
+    this.clutchIndex = 0;
+    this.clutchTimer = 0;
+    this.riskTimer = 0;
+    this.riskClean = true;
+    this.clutchWins = 0;
   }
 
   start() {
@@ -59,15 +85,21 @@ export class CloudPulseEngine {
   }
 
   getPhase() {
-    if (this.elapsed < 15) return 1;
-    if (this.elapsed < 30) return 2;
-    if (this.elapsed < 45) return 3;
+    const f = this.elapsed / this.duration;
+    if (f < 0.25) return 1;
+    if (f < 0.5) return 2;
+    if (f < 0.75) return 3;
     return 4;
+  }
+
+  isRiskActive() {
+    return this.riskTimer > 0;
   }
 
   getMultiplier() {
     const comboMult = 1 + Math.min(Math.floor(this.combo / 8) * 0.25, 2.0);
-    return Math.round((comboMult + this.bonusMult) * 100) / 100;
+    const riskMult = this.riskTimer > 0 ? 1.0 : 0;
+    return Math.round((comboMult + this.bonusMult + riskMult) * 100) / 100;
   }
 
   getAccuracyPct() {
@@ -90,6 +122,7 @@ export class CloudPulseEngine {
       rank: rank.grade,
       rankTitle: rank.title,
       upgrades: [...this.activeUpgrades],
+      clutchWins: this.clutchWins,
     };
   }
 
@@ -104,7 +137,8 @@ export class CloudPulseEngine {
     const lane = Math.floor(this.rng() * LANES);
     const roll = this.rng();
     let kind = "pulse";
-    if (roll < (phase >= 3 ? 0.2 : 0.14)) kind = "glitch";
+    const glitchRate = this.riskTimer > 0 ? 0.32 : (phase >= 3 ? 0.2 : 0.14);
+    if (roll < glitchRate) kind = "glitch";
     else if (roll > 0.84) kind = "surge";
 
     const baseSpeed = 0.34 + (phase - 1) * 0.065;
@@ -149,7 +183,30 @@ export class CloudPulseEngine {
     return true;
   }
 
+  // Clutch Call: the round freezes for up to 3 s. Left lane = go all-in (Risk), right lane = play it safe.
+  // Risk: +1.0x multiplier and more glitches for 8 s; finishing it without touching a glitch pays a bonus.
+  // Safe: +1 shield and a small flat bonus. No answer in time counts as Safe.
+  resolveClutch(choice) {
+    if (this.state !== "clutch") return false;
+    if (choice === "risk") {
+      this.riskTimer = CLUTCH_RISK_SECONDS;
+      this.riskClean = true;
+    } else {
+      choice = "safe";
+      this.shields = Math.min(this.maxShields, this.shields + 1);
+      this.score += CLUTCH_SAFE_BONUS;
+    }
+    this.state = "playing";
+    this.events.push({ type: "clutch_resolved", choice });
+    return true;
+  }
+
   triggerLane(lane) {
+    if (this.state === "clutch") {
+      if (lane === 0) this.resolveClutch("risk");
+      else if (lane === LANES - 1) this.resolveClutch("safe");
+      return null;
+    }
     if (this.state !== "playing" || lane < 0 || lane >= LANES) return null;
     this.laneFlash[lane] = 1.0;
 
@@ -177,6 +234,7 @@ export class CloudPulseEngine {
     if (best.kind === "glitch") {
       this.combo = 0;
       this.glitchHits += 1;
+      if (this.riskTimer > 0) this.riskClean = false;
       this.shields = Math.max(0, this.shields - 1);
       this.events.push({ type: "glitch", lane, y: best.y });
       if (this.shields === 0) {
@@ -214,20 +272,47 @@ export class CloudPulseEngine {
     for (let i = 0; i < LANES; i++) {
       this.laneFlash[i] = Math.max(0, this.laneFlash[i] - dt * 5.5);
     }
+    if (this.state === "clutch") {
+      this.clutchTimer -= dt;
+      if (this.clutchTimer <= 0) this.resolveClutch("safe");
+      return;
+    }
     if (this.state !== "playing") return;
 
     this.elapsed += dt;
-    this.timeLeft = Math.max(0, GAME_DURATION - this.elapsed);
+    this.timeLeft = Math.max(0, this.duration - this.elapsed);
 
-    // Check tactical upgrade checkpoints (45s, 30s, 15s remaining)
+    if (this.riskTimer > 0) {
+      this.riskTimer = Math.max(0, this.riskTimer - dt);
+      if (this.riskTimer === 0) {
+        if (this.riskClean) {
+          this.clutchWins += 1;
+          this.score += CLUTCH_RISK_BONUS;
+        }
+        this.events.push({ type: "clutch_end", clean: this.riskClean, bonus: this.riskClean ? CLUTCH_RISK_BONUS : 0 });
+      }
+    }
+
+    // Tactical upgrade checkpoints at 3/4, 1/2 and 1/4 of the round remaining (45s, 30s, 15s in a 60s round)
     for (const mark of UPGRADE_MARKS) {
-      if (this.timeLeft <= mark && !this.triggeredMarks.has(mark)) {
+      if (!this.upgradesEnabled) break;
+      const at = (mark / GAME_DURATION) * this.duration;
+      if (this.timeLeft <= at && !this.triggeredMarks.has(mark)) {
         this.triggeredMarks.add(mark);
         this.pendingChoices = this.pickUpgradePair();
         this.state = "upgrade";
         this.events.push({ type: "upgrade_prompt", mark, choices: this.pendingChoices });
         return;
       }
+    }
+
+    if (this.clutchEnabled && this.clutchIndex < CLUTCH_FRACTIONS.length
+        && this.elapsed >= CLUTCH_FRACTIONS[this.clutchIndex] * this.duration) {
+      this.clutchIndex += 1;
+      this.state = "clutch";
+      this.clutchTimer = CLUTCH_DECIDE_SECONDS;
+      this.events.push({ type: "clutch_prompt", index: this.clutchIndex });
+      return;
     }
 
     if (this.timeLeft <= 0) {
@@ -265,4 +350,17 @@ export function mergeLeaderboard(entries, nextEntry, maxRows = 10) {
   const clean = Array.isArray(entries) ? entries.filter((e) => e && typeof e.score === "number") : [];
   const merged = [...clean, nextEntry].sort((a, b) => b.score - a.score || (b.accuracyPct || 0) - (a.accuracyPct || 0));
   return merged.slice(0, maxRows);
+}
+
+// Booth attract mode: a simple autopilot that plays well but not perfectly, so the idle screen
+// shows real gameplay. Returns the lane to press this frame, or -1.
+export function autopilotLane(engine, rng = Math.random) {
+  if (engine.state === "clutch") return rng() < 0.5 ? 0 : LANES - 1;
+  if (engine.state !== "playing") return -1;
+  const win = BASE_WINDOW * engine.windowScale * 0.4;
+  for (const e of engine.entities) {
+    if (e.resolved || e.kind === "glitch") continue;
+    if (Math.abs(e.y - CATCH_Y) <= win) return rng() < 0.92 ? e.lane : -1;
+  }
+  return -1;
 }

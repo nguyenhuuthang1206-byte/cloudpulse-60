@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CloudPulse 60 — Event Reflex Mini-Game</title>
-<meta name="description" content="60-second booth reflex and tactical upgrade mini-game. Catch incoming signal pulses across 3 lanes, dodge glitches, and climb the booth leaderboard.">
+<title>CloudPulse 60 — Booth Reflex Duel</title>
+<meta name="description" content="A booth mini-game for esports events: 60-second reflex rounds, Clutch Calls, and a two-player duel on one screen so the queue moves twice as fast.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -14,50 +14,44 @@
       <span class="brand-dot" aria-hidden="true"></span>
       <div>
         <h1>CloudPulse 60</h1>
-        <span>60-Second Booth Reflex &amp; Tactical Upgrade Challenge</span>
+        <span>Booth reflex game · solo or head-to-head</span>
       </div>
     </div>
     <div class="top-actions">
-      <button id="btn-mute" class="btn" type="button" aria-pressed="false">Sound: ON</button>
-      <button id="btn-restart" class="btn btn-primary" type="button">New Round</button>
+      <button id="btn-mute" class="btn" type="button" aria-pressed="false">Sound: on</button>
+      <button id="btn-restart" class="btn btn-primary" type="button">New round</button>
     </div>
   </header>
 
-  <section class="hud" aria-label="Game stats">
-    <div class="hud-card"><span class="hud-label">Score</span><span id="hud-score" class="hud-val cyan">0</span></div>
-    <div class="hud-card"><span class="hud-label">Time</span><span id="hud-time" class="hud-val">60.0s</span></div>
-    <div class="hud-card"><span class="hud-label">Combo</span><span id="hud-combo" class="hud-val gold">0</span></div>
-    <div class="hud-card"><span class="hud-label">Multiplier</span><span id="hud-mult" class="hud-val ok">1.00x</span></div>
-    <div class="hud-card"><span class="hud-label">Shields</span><span id="hud-shields" class="hud-val">4 / 5</span></div>
-  </section>
+  <section id="hud" class="hud" aria-label="Game stats"></section>
 
   <main class="main-grid">
     <div class="stage-wrap">
-      <canvas id="game-canvas" width="720" height="460" aria-label="CloudPulse 60 game arena"></canvas>
-
-      <div class="lane-bar">
-        <button class="lane-btn" data-lane="0" type="button">LANE 1 <kbd>A / &larr;</kbd></button>
-        <button class="lane-btn" data-lane="1" type="button">LANE 2 <kbd>S / &darr;</kbd></button>
-        <button class="lane-btn" data-lane="2" type="button">LANE 3 <kbd>D / &rarr;</kbd></button>
-      </div>
+      <canvas id="game-canvas" width="720" height="460" tabindex="-1" aria-label="CloudPulse 60 game arena"></canvas>
+      <div id="lane-bar" class="lane-bar"></div>
+      <span id="demo-badge" class="demo-badge" hidden>Demo · press any key to play</span>
 
       <div id="overlay-start" class="overlay">
         <div class="modal">
-          <h2>Ready for 60 Seconds?</h2>
-          <p>Tap a lane when a signal enters the catch bar. Choose tactical upgrades every 15 seconds and dodge red corrupt glitches.</p>
+          <h2>60 seconds. One call can swing it.</h2>
+          <p>Hit a lane when a signal crosses the catch line. Avoid the red glitches. Twice a round the game stops for a <b>Clutch Call</b>: go all-in for double points, or play it safe.</p>
           <div class="legend-row">
-            <span class="pill cyan">Cyan Pulse +120</span>
-            <span class="pill gold">Gold Surge +220</span>
-            <span class="pill red">Red Glitch -1 Shield</span>
+            <span class="pill cyan">Pulse +120</span>
+            <span class="pill gold">Surge +220</span>
+            <span class="pill red">Glitch −1 shield</span>
           </div>
-          <button id="btn-start" class="btn btn-primary" type="button">Start 60s Round (Space)</button>
+          <div class="mode-row">
+            <button id="btn-solo" class="btn btn-primary" type="button">Solo <kbd>Space</kbd></button>
+            <button id="btn-duel" class="btn" type="button">Duel · 2 players <kbd>2</kbd></button>
+          </div>
+          <p class="fine">Duel: P1 plays A S D, P2 plays J K L. Both get the same pulse pattern.</p>
         </div>
       </div>
 
       <div id="overlay-upgrade" class="overlay" hidden>
         <div class="modal">
-          <h2>Tactical Upgrade</h2>
-          <p>Choose one perk (press 1 or 2, or tap):</p>
+          <h2>Tactical upgrade</h2>
+          <p>Pick one perk (press 1 or 2, or tap):</p>
           <div id="upgrade-choices" class="upgrade-grid"></div>
         </div>
       </div>
@@ -65,35 +59,51 @@
       <div id="overlay-gameover" class="overlay" hidden>
         <div class="modal">
           <div id="go-rank" class="rank-badge">A</div>
-          <h2 id="go-title">Round Complete</h2>
-          <p id="go-sub">Solid booth run.</p>
+          <h2 id="go-title">Round complete</h2>
+          <p id="go-sub"></p>
           <div class="summary-stats">
-            <div><small>Score</small><strong id="go-score">0</strong></div>
-            <div><small>Max Combo</small><strong id="go-combo">0</strong></div>
+            <div><small>Best score</small><strong id="go-score">0</strong></div>
+            <div><small>Max combo</small><strong id="go-combo">0</strong></div>
             <div><small>Accuracy</small><strong id="go-acc">100%</strong></div>
           </div>
-          <div class="name-row">
+          <div id="name-row" class="name-row">
             <input id="player-name" type="text" maxlength="16" placeholder="Your booth tag (e.g. ACE)">
             <button id="btn-save-score" class="btn" type="button">Save</button>
           </div>
           <div class="top-actions" style="justify-content:center">
-            <button id="btn-play-again" class="btn btn-primary" type="button">Play Again (Space)</button>
-            <button id="btn-copy-card" class="btn" type="button">Copy Score</button>
+            <button id="btn-play-again" class="btn btn-primary" type="button">Play again <kbd>Space</kbd></button>
+            <button id="btn-copy-card" class="btn" type="button">Copy score</button>
+            <button id="btn-back-to-menu" class="btn" type="button">Back to menu</button>
           </div>
         </div>
+      </div>
+
+      <div id="operator-panel" class="operator" hidden>
+        <h3>Booth operator</h3>
+        <label>Round length
+          <select id="op-duration">
+            <option value="45">45 s (long queue)</option>
+            <option value="60">60 s</option>
+            <option value="90">90 s (quiet hour)</option>
+          </select>
+        </label>
+        <button id="op-reset" class="btn" type="button">Clear leaderboard</button>
+        <button id="op-close" class="btn" type="button">Close</button>
+        <p class="fine">Shift + O opens this panel. The booth demo starts after 60 seconds of inactivity.</p>
       </div>
     </div>
 
     <aside class="side-panel">
-      <h3>Booth Leaderboard</h3>
+      <h3>Booth leaderboard</h3>
       <ol id="leaderboard" class="lb-list"></ol>
-      <h3>Active Upgrades</h3>
-      <ul id="upgrade-list" class="tips"><li>None yet — unlocks every 15s.</li></ul>
+      <h3>Active upgrades</h3>
+      <ul id="upgrade-list" class="tips"></ul>
       <h3>Controls</h3>
       <ul class="tips">
-        <li>Desktop: <strong>A / S / D</strong> or <strong>&larr; / &darr; / &rarr;</strong></li>
-        <li>Touch / Booth screen: tap the 3 lane pads</li>
-        <li>Upgrades: press <strong>1</strong> or <strong>2</strong></li>
+        <li>Solo: <strong>A S D</strong>, <strong>J K L</strong> or arrows</li>
+        <li>Duel: P1 <strong>A S D</strong> · P2 <strong>J K L</strong></li>
+        <li>Clutch Call: left lane = all-in, right lane = safe</li>
+        <li>Touch screens: tap the lane pads</li>
       </ul>
     </aside>
   </main>
