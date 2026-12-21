@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CloudPulse 60 — Booth Reflex Duel</title>
 <meta name="description" content="A booth mini-game for esports events: 60-second reflex rounds, Clutch Calls, and a two-player duel on one screen so the queue moves twice as fast.">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -40,6 +41,7 @@
             <span class="pill gold">Surge +220</span>
             <span class="pill red">Glitch −1 shield</span>
           </div>
+          <div id="challenge-banner" class="challenge-banner" hidden></div>
           <div class="mode-row">
             <button id="btn-solo" class="btn btn-primary" type="button">Solo <kbd>Space</kbd></button>
             <button id="btn-duel" class="btn" type="button">Duel · 2 players <kbd>2</kbd></button>
@@ -66,12 +68,15 @@
             <div><small>Max combo</small><strong id="go-combo">0</strong></div>
             <div><small>Accuracy</small><strong id="go-acc">100%</strong></div>
           </div>
+          <p id="go-seed" class="fine seed-line"></p>
           <div id="name-row" class="name-row">
             <input id="player-name" type="text" maxlength="16" placeholder="Your booth tag (e.g. ACE)">
             <button id="btn-save-score" class="btn" type="button">Save</button>
           </div>
-          <div class="top-actions" style="justify-content:center">
+          <div class="top-actions" style="justify-content:center;flex-wrap:wrap">
             <button id="btn-play-again" class="btn btn-primary" type="button">Play again <kbd>Space</kbd></button>
+            <button id="btn-download-card" class="btn" type="button">Download card</button>
+            <button id="btn-copy-challenge" class="btn" type="button">Challenge link</button>
             <button id="btn-copy-card" class="btn" type="button">Copy score</button>
             <button id="btn-back-to-menu" class="btn" type="button">Back to menu</button>
           </div>
@@ -87,6 +92,8 @@
             <option value="90">90 s (quiet hour)</option>
           </select>
         </label>
+        <div id="op-telemetry" class="op-telemetry"></div>
+        <button id="op-export-csv" class="btn" type="button">Export booth CSV</button>
         <button id="op-reset" class="btn" type="button">Clear leaderboard</button>
         <button id="op-close" class="btn" type="button">Close</button>
         <p class="fine">Shift + O opens this panel. The booth demo starts after 60 seconds of inactivity.</p>

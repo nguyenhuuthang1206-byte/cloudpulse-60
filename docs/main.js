@@ -7,11 +7,16 @@ import {
   autopilotLane,
   mergeLeaderboard,
   mulberry32,
+  formatSeedCode,
+  parseSeedInput,
+  summarizeBoothTelemetry,
+  buildTelemetryCsv,
 } from "./engine.js";
 import { SoundSynth } from "./audio.js";
 
 const STORAGE_KEY = "cloudpulse60_leaderboard_v1";
 const SETTINGS_KEY = "cloudpulse60_operator_v1";
+const TELEMETRY_KEY = "cloudpulse60_telemetry_v1";
 const ATTRACT_AFTER_MS = 60000;
 
 const COLORS = {
@@ -49,7 +54,11 @@ const playerNameInput = $("player-name");
 const nameRow = $("name-row");
 const btnSaveScore = $("btn-save-score");
 const btnCopyCard = $("btn-copy-card");
+const btnDownloadCard = $("btn-download-card");
+const btnCopyChallenge = $("btn-copy-challenge");
 const btnMute = $("btn-mute");
+const challengeBanner = $("challenge-banner");
+const opTelemetryEl = $("op-telemetry");
 
 const sound = new SoundSynth();
 const settings = loadSettings();
@@ -60,6 +69,9 @@ let attract = null; // { engine, rng } while the booth is idle
 let particles = [];
 let popups = [];
 let lastResult = null;
+let currentSeed = 0;
+let pendingChallengeSeed = null;
+let shakeTime = 0;
 let scoreSaved = false;
 let lastInputAt = performance.now();
 
@@ -84,6 +96,48 @@ function loadSettings() {
 }
 
 const loadLeaderboard = () => loadJson(STORAGE_KEY, []);
+const loadTelemetry = () => loadJson(TELEMETRY_KEY, []);
+
+function renderTelemetrySummary() {
+  if (!opTelemetryEl) return;
+  const s = summarizeBoothTelemetry(loadTelemetry());
+  opTelemetryEl.textContent = `Runs: ${s.totalRuns} (${s.soloRuns} solo · ${s.duelRuns} duel) | Players: ${s.totalPlayers} | Avg: ${s.avgScore.toLocaleString()} | Top: ${s.topScore.toLocaleString()}`;
+}
+
+function recordBoothRun(runMode, seedCode, summaries) {
+  const best = summaries.reduce((a, b) => (b.score > a.score ? b : a));
+  const runs = loadTelemetry();
+  runs.push({
+    ts: new Date().toISOString(),
+    mode: runMode,
+    duration: settings.duration,
+    seedCode,
+    bestScore: best.score,
+    rank: best.rank,
+    maxCombo: Math.max(...summaries.map((s) => s.maxCombo)),
+    accuracyPct: best.accuracyPct,
+    clutchWins: summaries.reduce((acc, s) => acc + (s.clutchWins || 0), 0),
+  });
+  saveJson(TELEMETRY_KEY, runs.slice(-500));
+  renderTelemetrySummary();
+}
+
+function initChallengeFromUrl() {
+  try {
+    const search = window.location?.search || "";
+    if (!search || typeof URLSearchParams === "undefined") return;
+    const params = new URLSearchParams(search);
+    const parsed = parseSeedInput(params.get("seed") || "");
+    if (parsed !== null) {
+      pendingChallengeSeed = parsed;
+      const m = params.get("mode") === "duel" ? "duel" : "solo";
+      if (challengeBanner) {
+        challengeBanner.textContent = `Challenge seed ${formatSeedCode(parsed)} (${m === "duel" ? "Duel" : "Solo"}) — exact same pulse pattern`;
+        challengeBanner.hidden = false;
+      }
+    }
+  } catch {}
+}
 
 function renderLeaderboard() {
   const rows = loadLeaderboard();
@@ -188,7 +242,12 @@ function syncHud() {
 function startRound(nextMode) {
   stopAttract();
   mode = nextMode;
-  const seed = (Date.now() ^ (Math.random() * 1e9)) >>> 0;
+  const seed = pendingChallengeSeed !== null
+    ? pendingChallengeSeed
+    : ((Date.now() ^ (Math.random() * 1e9)) >>> 0);
+  pendingChallengeSeed = null;
+  if (challengeBanner) challengeBanner.hidden = true;
+  currentSeed = seed;
   const count = mode === "duel" ? 2 : 1;
   players = Array.from({ length: count }, (_, p) => ({
     label: mode === "duel" ? `P${p + 1}` : "You",
@@ -263,7 +322,9 @@ function selectUpgrade(idx) {
 
 function finishRound() {
   const summaries = players.map((pl) => pl.engine.getSummary());
-  lastResult = { mode, summaries };
+  const seedCode = formatSeedCode(currentSeed);
+  lastResult = { mode, summaries, seed: currentSeed, seedCode };
+  recordBoothRun(mode, seedCode, summaries);
   const top = summaries[0];
   if (mode === "solo") {
     $("go-rank").textContent = top.rank;
@@ -283,6 +344,8 @@ function finishRound() {
   $("go-score").textContent = Math.max(...summaries.map((s) => s.score)).toLocaleString();
   $("go-combo").textContent = String(Math.max(...summaries.map((s) => s.maxCombo)));
   $("go-acc").textContent = `${Math.max(...summaries.map((s) => s.accuracyPct))}%`;
+  const goSeed = $("go-seed");
+  if (goSeed) goSeed.textContent = `Pattern seed: ${seedCode}`;
   overlayUpgrade.hidden = true;
   overlayGameOver.hidden = false;
   sound.playGameOver();
@@ -315,7 +378,10 @@ function processEvents() {
         const color = ev.kind === "surge" ? COLORS.surge : COLORS.pulse;
         spawnBurst(p, ev.lane, ev.y, color, ev.perfect ? `PERFECT +${ev.gained}` : `+${ev.gained}`);
       } else if (ev.type === "glitch") {
-        if (!attract) sound.playGlitch();
+        if (!attract) {
+          sound.playGlitch();
+          shakeTime = 0.18;
+        }
         spawnBurst(p, ev.lane, ev.y, COLORS.glitch, "GLITCH -1 SHIELD");
       } else if (ev.type === "whiff") {
         if (!attract) sound.playWhiff();
@@ -502,12 +568,20 @@ function drawFrame(dt) {
   const h = canvas.clientHeight || 460;
   ctx.clearRect(0, 0, w, h);
   if (!players.length) return;
+  const reducedMotion = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  ctx.save();
+  if (shakeTime > 0 && !reducedMotion) {
+    shakeTime = Math.max(0, shakeTime - dt);
+    const mag = 5 * (shakeTime / 0.18);
+    ctx.translate((Math.random() - 0.5) * mag * 2, (Math.random() - 0.5) * mag * 2);
+  }
   const half = w / players.length;
   players.forEach(({ engine }, p) => drawArena(engine, p, p * half, half, h));
   if (players.length > 1) {
     ctx.fillStyle = "#213454";
     ctx.fillRect(half - 1, 0, 2, h);
   }
+  ctx.restore();
 
   particles = particles.filter((pt) => pt.life > 0);
   for (const pt of particles) {
@@ -562,11 +636,94 @@ function toggleOperator(force) {
   const focusInPanel = operatorPanel.contains(document.activeElement);
   operatorPanel.hidden = force === undefined ? !operatorPanel.hidden : !force;
   opDuration.value = String(settings.duration);
+  renderTelemetrySummary();
   lastInputAt = performance.now();
   if (operatorPanel.hidden && focusInPanel) {
     canvas.focus({ preventScroll: true });
   }
 }
+
+function downloadBlob(blob, filename) {
+  if (typeof URL === "undefined" || !URL.createObjectURL) return;
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1500);
+}
+
+function downloadScoreCardPng() {
+  if (!lastResult) return;
+  const card = document.createElement("canvas");
+  card.width = 1080;
+  card.height = 600;
+  const c = card.getContext("2d");
+  if (!c) return;
+  const bg = c.createLinearGradient(0, 0, 1080, 600);
+  bg.addColorStop(0, "#0a1629");
+  bg.addColorStop(1, "#060a12");
+  c.fillStyle = bg;
+  c.fillRect(0, 0, 1080, 600);
+  c.strokeStyle = "#00aeef";
+  c.lineWidth = 4;
+  c.strokeRect(28, 28, 1024, 544);
+
+  c.fillStyle = "#00aeef";
+  c.font = "700 24px Inter, system-ui, sans-serif";
+  c.fillText("CLOUDPULSE 60 · BOOTH SCORE CARD", 64, 88);
+  c.fillStyle = "#8ea5c6";
+  c.font = "500 18px ui-monospace, monospace";
+  c.fillText(`SEED ${lastResult.seedCode} · ${lastResult.mode.toUpperCase()} · ${settings.duration}s`, 64, 120);
+
+  const best = lastResult.summaries.reduce((a, b) => (b.score > a.score ? b : a));
+  const tag = (playerNameInput.value || "BOOTH PLAYER").trim().slice(0, 16) || "BOOTH PLAYER";
+  c.fillStyle = "#ecf4ff";
+  c.font = "800 54px Inter, system-ui, sans-serif";
+  c.fillText(lastResult.mode === "duel"
+    ? `P1 ${lastResult.summaries[0].score.toLocaleString()} vs P2 ${lastResult.summaries[1].score.toLocaleString()}`
+    : `${tag} · ${best.score.toLocaleString()} PTS`, 64, 225);
+
+  c.fillStyle = "#f5c542";
+  c.font = "800 112px Inter, system-ui, sans-serif";
+  c.fillText(best.rank, 880, 230);
+
+  const stats = [
+    ["BEST SCORE", best.score.toLocaleString()],
+    ["MAX COMBO", `${Math.max(...lastResult.summaries.map((s) => s.maxCombo))}x`],
+    ["ACCURACY", `${Math.max(...lastResult.summaries.map((s) => s.accuracyPct))}%`],
+    ["CLUTCH WINS", String(lastResult.summaries.reduce((a, s) => a + (s.clutchWins || 0), 0))],
+  ];
+  stats.forEach(([label, val], idx) => {
+    const x = 64 + idx * 242;
+    c.fillStyle = "#0e1624";
+    c.fillRect(x, 310, 220, 130);
+    c.strokeStyle = "#213454";
+    c.lineWidth = 2;
+    c.strokeRect(x, 310, 220, 130);
+    c.fillStyle = "#8ea5c6";
+    c.font = "600 15px Inter, system-ui, sans-serif";
+    c.fillText(label, x + 20, 350);
+    c.fillStyle = "#ecf4ff";
+    c.font = "800 36px Inter, system-ui, sans-serif";
+    c.fillText(val, x + 20, 405);
+  });
+
+  c.fillStyle = "#8ea5c6";
+  c.font = "500 18px Inter, system-ui, sans-serif";
+  c.fillText("Play the exact same pattern with ?seed=" + lastResult.seedCode, 64, 520);
+
+  if (typeof card.toBlob === "function") {
+    card.toBlob((blob) => { if (blob) downloadBlob(blob, `cloudpulse60-${lastResult.seedCode}.png`); }, "image/png");
+  }
+}
+
+$("op-export-csv")?.addEventListener("click", () => {
+  const csv = buildTelemetryCsv(loadTelemetry());
+  if (typeof Blob !== "undefined") {
+    downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), "cloudpulse60-booth-telemetry.csv");
+  }
+});
 
 opDuration.addEventListener("change", () => {
   settings.duration = Number(opDuration.value);
@@ -625,12 +782,25 @@ btnCopyCard.addEventListener("click", async () => {
   if (!lastResult) return;
   const s = lastResult.summaries;
   const text = lastResult.mode === "duel"
-    ? `CloudPulse 60 duel — P1 ${s[0].score} vs P2 ${s[1].score}`
-    : `CloudPulse 60 — Rank ${s[0].rank} (${s[0].rankTitle}) | Score ${s[0].score} | Max combo ${s[0].maxCombo} | Accuracy ${s[0].accuracyPct}%`;
+    ? `CloudPulse 60 duel (${lastResult.seedCode}) — P1 ${s[0].score} vs P2 ${s[1].score}`
+    : `CloudPulse 60 (${lastResult.seedCode}) — Rank ${s[0].rank} (${s[0].rankTitle}) | Score ${s[0].score} | Max combo ${s[0].maxCombo} | Accuracy ${s[0].accuracyPct}%`;
   try {
     await navigator.clipboard.writeText(text);
     btnCopyCard.textContent = "Copied";
     setTimeout(() => { btnCopyCard.textContent = "Copy score"; }, 1400);
+  } catch {}
+});
+
+btnDownloadCard?.addEventListener("click", () => downloadScoreCardPng());
+
+btnCopyChallenge?.addEventListener("click", async () => {
+  if (!lastResult) return;
+  try {
+    const base = `${window.location?.origin || ""}${window.location?.pathname || ""}`;
+    const url = `${base}?seed=${encodeURIComponent(lastResult.seedCode)}&mode=${lastResult.mode}`;
+    await navigator.clipboard.writeText(url);
+    btnCopyChallenge.textContent = "Link copied";
+    setTimeout(() => { btnCopyChallenge.textContent = "Challenge link"; }, 1400);
   } catch {}
 });
 
@@ -676,6 +846,8 @@ window.addEventListener("keydown", (ev) => {
 
 window.addEventListener("pointerdown", () => { lastInputAt = performance.now(); if (attract) stopAttract(); }, true);
 
+initChallengeFromUrl();
 renderLeaderboard();
+renderTelemetrySummary();
 renderUpgradeList();
 requestAnimationFrame(loop);

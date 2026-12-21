@@ -364,3 +364,72 @@ export function autopilotLane(engine, rng = Math.random) {
   }
   return -1;
 }
+
+// Deterministic seed code helpers for shareable booth challenges (?seed=CP-XXXXXX)
+export function formatSeedCode(seed) {
+  const n = (Number(seed) >>> 0);
+  return `CP-${n.toString(36).toUpperCase().padStart(6, "0")}`;
+}
+
+export function parseSeedInput(raw) {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().toUpperCase().replace(/^CP-/, "");
+  if (!cleaned || !/^[0-9A-Z]{1,7}$/.test(cleaned)) return null;
+  const parsed = parseInt(cleaned, 36);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 0xffffffff) return null;
+  return parsed >>> 0;
+}
+
+// Local booth activation telemetry summary & safe CSV export
+export function summarizeBoothTelemetry(runs) {
+  const list = Array.isArray(runs) ? runs.filter((r) => r && typeof r.bestScore === "number") : [];
+  let soloRuns = 0;
+  let duelRuns = 0;
+  let scoreSum = 0;
+  let accSum = 0;
+  let topScore = 0;
+  let clutchWinsTotal = 0;
+  for (const r of list) {
+    if (r.mode === "duel") duelRuns += 1;
+    else soloRuns += 1;
+    scoreSum += r.bestScore;
+    accSum += Number(r.accuracyPct) || 0;
+    if (r.bestScore > topScore) topScore = r.bestScore;
+    clutchWinsTotal += Number(r.clutchWins) || 0;
+  }
+  const totalRuns = list.length;
+  return {
+    totalRuns,
+    soloRuns,
+    duelRuns,
+    totalPlayers: soloRuns + duelRuns * 2,
+    avgScore: totalRuns ? Math.round(scoreSum / totalRuns) : 0,
+    topScore,
+    avgAccuracyPct: totalRuns ? Math.round(accSum / totalRuns) : 0,
+    clutchWinsTotal,
+  };
+}
+
+function escapeCsvCell(val) {
+  let s = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  if (/[",\r\n]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+export function buildTelemetryCsv(runs) {
+  const header = ["timestamp", "mode", "duration_s", "seed_code", "best_score", "rank", "max_combo", "accuracy_pct", "clutch_wins"];
+  const list = Array.isArray(runs) ? runs : [];
+  const rows = list.map((r) => [
+    r.ts || "",
+    r.mode || "solo",
+    r.duration ?? 60,
+    r.seedCode || "",
+    r.bestScore ?? 0,
+    r.rank || "",
+    r.maxCombo ?? 0,
+    r.accuracyPct ?? 0,
+    r.clutchWins ?? 0,
+  ].map(escapeCsvCell).join(","));
+  return [header.join(","), ...rows].join("\n");
+}
